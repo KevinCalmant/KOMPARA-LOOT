@@ -1,0 +1,4 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+    <Script file="Locales/enUS.lua"/>
+    <Script file="Locales/frFR.lua"/>
+</Ui>

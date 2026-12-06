@@ -1,0 +1,3 @@
+local _, addon = ...
+
+addon.L.ADDON_DESCRIPTION = "Raid loot management"
