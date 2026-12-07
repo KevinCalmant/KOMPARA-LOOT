@@ -1,0 +1,8 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+    <Script file="State.lua"/>
+    <Script file="RaidLoot.lua"/>
+    <Script file="RollUI.lua"/>
+    <Script file="Raid.lua"/>
+    <!-- Development only: remove this entry and DevRoll.lua before release. -->
+    <Script file="DevRoll.lua"/>
+</Ui>

@@ -1,0 +1,13 @@
+## Interface: 16001, 120100, 120107
+## Title: KomparaLoot
+## Version: 0.1.0
+## SavedVariables: KomparaLootDB
+
+Libs/LibStub.lua
+Libs/CallbackHandler-1.0.lua
+Libs/ChatThrottleLib.lua
+Libs/AceComm-3.0.lua
+init.lua
+locales.xml
+Modules/load_modules.xml
+Core.lua
