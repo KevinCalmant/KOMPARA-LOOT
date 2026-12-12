@@ -59,11 +59,9 @@ function Bags.dismiss(bags, guid)
     -- arrival after one copy was selected or explicitly excluded by hand.
     if bags.manual[guid] then
         local key = identity(bags.pending[guid])
-        if bags.arrivals[guid] then
-            -- A matching encounter event could still arrive after manual review.
-            bags.holdUntil = bags.holdUntil or {}
-            bags.holdUntil[key or "any"] = GetServerTime() + 30
-        end
+        -- Review may happen after the original arrival window has expired.
+        bags.holdUntil = bags.holdUntil or {}
+        bags.holdUntil[key or "any"] = GetServerTime() + 30
         for i = #bags.signals, 1, -1 do
             if not key or bags.signals[i].key == key then table.remove(bags.signals, i) end
         end
@@ -81,16 +79,8 @@ function Bags.update(bags, accept)
             bags.seen[guid] = true
         end
     end
-    local quantities = {}
-    for i = #bags.signals, 1, -1 do
-        local signal = bags.signals[i]
-        if now - signal.time > 30 then
-            table.remove(bags.signals, i)
-        else
-            quantities[signal.key] = (quantities[signal.key] or 0) + signal.count
-        end
-    end
-    local matches = {}
+    local expired = {}
+    local matches, unresolved = {}, {}
     for guid, time in pairs(bags.arrivals) do
         local item = items[guid]
         local equipment = Bags.equipment(item)
@@ -100,19 +90,35 @@ function Bags.update(bags, accept)
         elseif item then
             bags.pending[guid], bags.manual[guid] = nil, nil
         end
-        if now - time > 30 then
-            if equipment ~= nil then bags.arrivals[guid] = nil end
+        if equipment == nil or (not item and bags.pending[guid]) then
+            -- Without a link this GUID could belong to any active signal.
+            unresolved[identity(bags.pending[guid]) or "any"] = true
+        elseif now - time > 30 then
+            -- Evidence received during the expired copy's matching window
+            -- could still be active for a more recent, identical copy.
+            local key = identity(bags.pending[guid])
+            if key then expired[key] = math.max(expired[key] or 0, time + 30) end
+            bags.arrivals[guid] = nil
         elseif equipment then
             local key = identity(item.link)
-            if key and quantities[key] then
+            if key then
                 matches[key] = matches[key] or {}
                 table.insert(matches[key], guid)
             end
         end
     end
+    local quantities = {}
+    for i = #bags.signals, 1, -1 do
+        local signal = bags.signals[i]
+        if now - signal.time > 30 or signal.time <= (expired[signal.key] or -1) then
+            table.remove(bags.signals, i)
+        else
+            quantities[signal.key] = (quantities[signal.key] or 0) + signal.count
+        end
+    end
     for key, guids in pairs(matches) do
         -- Wait for equal quantities: picking one of two identical arrivals is ambiguous.
-        if #guids == quantities[key] then
+        if not unresolved.any and not unresolved[key] and #guids == quantities[key] then
             for _, guid in ipairs(guids) do
                 bags.pending[guid], bags.manual[guid] = items[guid].link, nil
                 bags.arrivals[guid] = nil

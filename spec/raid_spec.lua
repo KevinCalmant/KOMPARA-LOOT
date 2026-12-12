@@ -439,6 +439,8 @@ describe("raid collection and voting", function()
         h.tick()
         local elapsed, count = 0, 0
         for _, msg in ipairs(h.messages) do
+            local reset = msg[2]:match("^1\tRESET\t(%d+)$")
+            if reset then h.receive("", "1\tSEEN\tRESET\t" .. reset, "WHISPER", msg[1]) end
             local bytes = #msg[2]
             elapsed = elapsed + (bytes + math.ceil(bytes / 240) * 40) / 800
             if msg[2]:find("OPEN") then
@@ -464,9 +466,74 @@ describe("raid collection and voting", function()
         assert.equals(1, #h.opened)
     end)
 
+    it("recounts identical arrivals when a previously missing link loads", function()
+        local h = setupRaid()
+        local container = h.env.C_Container
+        local info = container.GetContainerItemInfo
+        container.GetContainerItemInfo = function(bag, slot)
+            if slot == 2 then return {stackCount = 1} end
+            return info(bag, slot)
+        end
+        h.items[2] = "one"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        h.signal(1)
+        h.items[3] = "two"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        assert.equals(0, #h.opened)
+        container.GetContainerItemInfo = info
+        h.event(nil, "GET_ITEM_INFO_RECEIVED")
+        assert.equals(0, #h.opened)
+        assert.equals(link, h.raid.bags.pending.one)
+        assert.equals(link, h.raid.bags.pending.two)
+        h.signal(1)
+        assert.equals(2, #h.opened)
+    end)
+
+    it("quarantines matching signals for 30 seconds from dismissal even after arrival expiry", function()
+        local h = setupRaid()
+        h.items[2] = "one"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        h.now = 131
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        assert.is_nil(h.raid.bags.arrivals.one)
+        h.raid.dismiss("one")
+        h.now = 160
+        h.signal(1)
+        h.items[3] = "two"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        assert.equals(0, #h.opened)
+        assert.equals(link, h.raid.bags.pending.two)
+    end)
+
+    it("retries a lost reset after a lost revocation until the correct acknowledgement", function()
+        local h = setupRaid()
+        h.items[2] = "one"
+        h.signal(1)
+        h.receive("", "1\tSYNC", "WHISPER", "Bob")
+        local old = h.messages[#h.messages][2]:match("(%d+)$")
+        h.raid.delegate("other", "Bob-Realm")
+        h.raid.delegate("other")
+        assert.matches("DROP", h.messages[#h.messages][2])
+        h.now = 101
+        h.receive("", "1\tSYNC", "WHISPER", "Bob")
+        local reset = h.messages[#h.messages][2]
+        assert.matches("RESET", reset)
+        h.receive("", "1\tSEEN\tRESET\t" .. old, "WHISPER", "Bob")
+        h.messages = {}
+        h.now = 150
+        h.tick()
+        assert.equals(reset, h.messages[1][2])
+        h.receive("", "1\tSEEN\tRESET\t" .. reset:match("(%d+)$"), "WHISPER", "Bob")
+        h.now = 160
+        h.tick()
+        assert.equals(1, #h.messages)
+    end)
+
     it("retries missing view rows and stops after acknowledgement", function()
         local h = setupRaid()
         h.receive("", "1\tSYNC", "WHISPER", "Bob")
+        local reset = h.messages[#h.messages][2]:match("^1\tRESET\t(%d+)$")
+        h.receive("", "1\tSEEN\tRESET\t" .. reset, "WHISPER", "Bob")
         h.raid.delegate("other", "Bob-Realm")
         h.items[2] = "one"
         h.signal(1)

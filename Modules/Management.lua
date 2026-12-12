@@ -2,6 +2,8 @@ local _, addon = ...
 local Raid, Bags = addon.Raid, addon.Bags
 local peers, sent, received, resetRevision = {}, {}, {}, 0
 
+local resets = {}
+
 local function nextRevision()
     addon.db.viewRevision = (addon.db.viewRevision or 0) + 1
     return addon.db.viewRevision
@@ -52,6 +54,14 @@ end
 function Raid.publish()
     local s = Raid.session
     local snapshots = {}
+    for guid, reset in pairs(resets) do
+        if not Raid.roster[guid] then
+            resets[guid] = nil
+        elseif GetServerTime() >= reset.retry then
+            reset.retry = GetServerTime() + 10
+            Raid.send(Raid.roster[guid], "RESET", reset.revision)
+        end
+    end
     local ready = s and s:canAllocate()
     if s and not Raid.ended then
         for i = 1, s.nextLootId do
@@ -122,6 +132,10 @@ function Raid.manageMessage(op, guid, sender, body, sid, id, attempt, action)
         updateView(op, token and body:sub(8, -#token - 2) or body:sub(8))
         addon.RollUI.refresh()
     elseif Raid.isLead() and op == "SEEN" then
+        if sid == "RESET" then
+            if resets[guid] and resets[guid].revision == tonumber(id) then resets[guid] = nil end
+            return
+        end
         local entry = sent[guid] and sent[guid][sid]
         if entry and entry.revision == tonumber(id) then
             entry.retry = nil
@@ -129,7 +143,9 @@ function Raid.manageMessage(op, guid, sender, body, sid, id, attempt, action)
         end
     elseif op == "RESET" and sender == Raid.leader then
         local number = tonumber(sid)
-        if not number or number <= resetRevision then return end
+        if not number then return end
+        Raid.send(sender, "SEEN", "RESET", number)
+        if number <= resetRevision then return end
         resetRevision = number
         for i = #Raid.remote, 1, -1 do
             if (received[Raid.remote[i].id] or 0) <= number then table.remove(Raid.remote, i) end
@@ -139,7 +155,7 @@ function Raid.manageMessage(op, guid, sender, body, sid, id, attempt, action)
         Raid.send(sender, "SYNC")
     elseif Raid.isLead() and op == "SYNC" then
         peers[guid], sent[guid] = sender, nil
-        if sender ~= Raid.leader then Raid.send(sender, "RESET", nextRevision()) end
+        if sender ~= Raid.leader then resets[guid] = { revision = nextRevision(), retry = 0 } end
         Raid.publish()
     elseif Raid.isLead() and op == "MANAGE" then
         local s = Raid.session
@@ -164,7 +180,7 @@ end
 
 function Raid.resetManagers()
     peers, sent, Raid.remote = {}, {}, {}
-    received, resetRevision = {}, 0
+    received, resetRevision, resets = {}, 0, {}
     if Raid.isLead() then
         for guid, name in pairs(Raid.roster) do
             if guid ~= UnitGUID("player") then Raid.send(name, "HELLO") end
