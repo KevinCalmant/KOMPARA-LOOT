@@ -22,7 +22,7 @@ end
 function Bags.start()
     local seen = {}
     for guid in pairs(scan()) do seen[guid] = true end
-    return { seen = seen, signals = {}, arrivals = {}, pending = {} }
+    return { seen = seen, signals = {}, arrivals = {}, pending = {}, manual = {} }
 end
 
 local function identity(link)
@@ -38,15 +38,30 @@ end
 
 -- Only unbound, freely tradeable equipment is confirmed automatically.
 -- A soulbound trade timer alone cannot identify allowed recipients.
-local function tradeable(item)
-    if not item or item.count ~= 1 or not item.link then return false end
+function Bags.tradeable(item)
+    if not item or item.locked or item.count ~= 1 or not item.link then return false end
     local _, _, _, _, _, _, _, _, equip, _, _, _, _, bind = C_Item.GetItemInfo(item.link)
     return equip and equip ~= "" and (bind == 0 or bind == 2)
-        and not C_Item.IsBound(item.loc)
+        and C_Item.IsBound(item.loc) == false
 end
 
-function Bags.canRelaunch(guid)
-    return tradeable(scan()[guid])
+function Bags.equipment(item)
+    if not item or item.count ~= 1 or not identity(item.link) then return false end
+    local equip = select(9, C_Item.GetItemInfo(item.link))
+    return equip and equip ~= ""
+end
+
+function Bags.dismiss(bags, guid)
+    -- An ambiguous encounter signal must not authorize another identical
+    -- arrival after one copy was selected or explicitly excluded by hand.
+    if bags.manual[guid] then
+        local key = identity(bags.pending[guid])
+        for i = #bags.signals, 1, -1 do
+            if bags.signals[i].key == key then table.remove(bags.signals, i) end
+        end
+    end
+    bags.pending[guid], bags.arrivals[guid] = nil, nil
+    bags.manual[guid] = nil
 end
 
 function Bags.update(bags, accept)
@@ -70,9 +85,14 @@ function Bags.update(bags, accept)
     local matches = {}
     for guid, time in pairs(bags.arrivals) do
         local item = items[guid]
+        local equipment = Bags.equipment(item)
+        if equipment then
+            -- Manual review remains available after encounter evidence expires.
+            bags.pending[guid], bags.manual[guid] = item.link, true
+        end
         if now - time > 30 then
-            bags.arrivals[guid] = nil
-        elseif item and item.count == 1 then
+            if equipment ~= nil then bags.arrivals[guid] = nil end
+        elseif equipment then
             local key = identity(item.link)
             if key and quantities[key] then
                 matches[key] = matches[key] or {}
@@ -84,7 +104,7 @@ function Bags.update(bags, accept)
         -- Wait for equal quantities: picking one of two identical arrivals is ambiguous.
         if #guids == quantities[key] then
             for _, guid in ipairs(guids) do
-                bags.pending[guid] = items[guid].link
+                bags.pending[guid], bags.manual[guid] = items[guid].link, nil
                 bags.arrivals[guid] = nil
             end
             for i = #bags.signals, 1, -1 do
@@ -93,10 +113,8 @@ function Bags.update(bags, accept)
         end
     end
     for guid in pairs(bags.pending) do
-        if not items[guid] then
-            bags.pending[guid] = nil
-        elseif tradeable(items[guid]) and accept(guid, items[guid].link) then
-            bags.pending[guid] = nil
+        if not bags.manual[guid] and Bags.tradeable(items[guid]) and accept(guid, items[guid].link) then
+            Bags.dismiss(bags, guid)
         end
     end
 end

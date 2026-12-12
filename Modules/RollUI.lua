@@ -260,7 +260,16 @@ end)
 control("done", 40, -262, 148, function(r, loot) finish(r, loot, true) end)
 control("cancel", 190, -262, 138, function(r, loot) finish(r, loot, false) end)
 control("assign", 0, -262, 150, function(r, category) r.delegate(category, member) end)
-control("allow", 0, -262, 200, function(r, guid) r.review(guid) end)
+control("sync", -172, -226, 172, function(r) r.sync() end)
+control("allow", -110, -262, 200, function(r, guid) r.review(guid) end)
+control("dismiss", 110, -262, 200, function(r, guid)
+    if armed and armed.guid == guid and armed.untilTime > GetServerTime() then
+        r.dismiss(guid)
+        armed = nil
+    else
+        armed = { guid = guid, untilTime = GetServerTime() + 8 }
+    end
+end)
 local choose = button(panel, "", 0, -140, 280, function()
     local names = addon.Raid.members()
     local nextIndex = 1
@@ -296,7 +305,8 @@ end)
 refresh = function()
     local r = addon.Raid
     local lead = r.isLead()
-    local s = lead and r.session
+    local localOwner = not IsInRaid() and r.session and r.session.leadGUID == UnitGUID("player")
+    local s = (lead or localOwner) and r.session
     if not lead and page ~= "log" then page = "loot" end
     local pending = {}
     if lead and r.bags then
@@ -312,21 +322,27 @@ refresh = function()
     detail:SetText(L.empty)
     local history = addon.db.history or {}
     local total = page == "admin" and #r.categories or page == "log" and #history
-        or page == "check" and #pending or lead and (s and s.nextLootId or 0) or #r.remote
+        or page == "check" and #pending or (lead or localOwner) and (s and s.nextLootId or 0) or #r.remote
     index = math.max(1, math.min(total, index))
     title:SetText("KomparaLoot  •  " .. L[page] .. "  " .. math.min(index, total) .. "/" .. total)
     if page == "admin" then
         selected = r.categories[index]
         local manager = s and s.delegates[selected]
-        detail:SetText(L[selected] .. "\n\n" .. L.manager .. " — " .. (r.roster[manager] or L.leader))
+        detail:SetText(L[selected] .. "\n\n" .. L.manager .. " — " .. (r.roster[manager] or (manager and L.absent or L.leader)))
         choose:SetText((member or L.leader) .. "  >")
         choose:Show()
         controls.assign:SetShown(s and not r.ended or false)
     elseif page == "check" then
         selected = pending[index]
         if selected then
-            detail:SetText(r.bags.pending[selected] .. "\n" .. selected .. "\n\n" .. L.warning)
-            controls.allow:SetShown(not r.ended)
+            local copy = addon.Bags.find(selected)
+            local location = copy and L.location:format(copy.bag, copy.slot) or L.missing
+            detail:SetText(r.bags.pending[selected] .. "\n" .. selected .. " — " .. location .. "\n\n" .. L.warning)
+            controls.allow:SetShown(not r.ended and copy ~= nil)
+            controls.dismiss:SetShown(not r.ended)
+            if armed and armed.guid == selected and armed.untilTime > GetServerTime() then
+                note:SetText(L.ignoreAgain)
+            end
         end
     elseif page == "log" then
         local h = history[total - index + 1]
@@ -335,11 +351,12 @@ refresh = function()
                 h.name .. " — " .. L[h.kind] .. " " .. h.score)
         end
     else
-        selected = s and s.lootsById[s.id .. "-" .. index] or (not lead and r.remote[index])
+        selected = s and s.lootsById[s.id .. "-" .. index] or (not lead and not localOwner and r.remote[index])
         local loot = selected
         controls.start:SetShown(lead)
+        controls.sync:SetShown(not lead and IsInRaid())
         controls.start:SetText(s and not r.ended and L.stop or L.start)
-        controls.calculate:SetShown((s and not r.ended and s:canAllocate()) or (loot and loot.ready) or false)
+        controls.calculate:SetShown((lead and s and not r.ended and s:canAllocate()) or (loot and loot.ready) or false)
         if not loot then return end
         local w = loot.winner
         local results, pages = showResults(loot.results or r.results(loot))
@@ -347,11 +364,11 @@ refresh = function()
         more:SetText(L.results .. " " .. resultPage .. "/" .. pages .. " >")
         detail:SetText(loot.itemLink .. " — " .. L[loot.category] .. "\n" .. L[loot.status] ..
             (w and (" — " .. w.name .. " (" .. L[w.kind] .. " " .. w.score .. ")") or "") .. "\n\n" .. results)
-        controls.retry:SetShown(loot.status == "no_winner" and (not lead or not r.ended))
-        controls.confirm:SetShown(loot.status == "proposed")
-        if lead and loot.status == "pending_delivery" then
+        controls.retry:SetShown(not localOwner and loot.status == "no_winner" and (not lead or not r.ended))
+        controls.confirm:SetShown(not localOwner and loot.status == "proposed")
+        if (lead or localOwner) and loot.status == "pending_delivery" then
             controls.trade:SetText(L.trade .. w.name)
-            controls.trade:SetShown(w.guid ~= UnitGUID("player"))
+            controls.trade:SetShown(lead and w.guid ~= UnitGUID("player"))
             controls.done:Show()
             controls.cancel:Show()
             if armed and armed.loot == loot and armed.untilTime > GetServerTime() then

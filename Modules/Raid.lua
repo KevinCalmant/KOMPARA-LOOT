@@ -6,7 +6,7 @@ local prefix = "KomparaLoot"
 local comm = {}
 LibStub("AceComm-3.0"):Embed(comm)
 local leader, roster, guild, attempts = nil, {}, {}, {}
-local published = {}
+local published, lastSync, catchup = {}, {}, {}
 local receive
 
 local function fullName(name)
@@ -34,21 +34,47 @@ local function announce(s, loot, name)
     send(name, "OPEN", s.id, loot.id, loot.attempt, loot.deadline, loot.tie and loot.tie.kind or "any", loot.itemLink)
 end
 
-receive = function(body, sender)
+-- Coalesce simultaneous sync requests. A recipient filter controls display,
+-- while the leader independently checks each vote against the same GUID set.
+local function broadcast(s, loot, requested)
+    local targets = {}
+    local me = UnitGUID("player")
+    for guid in pairs(loot.eligibleByGUID) do
+        if not requested or requested[guid] then
+            if guid == me then announce(s, loot, roster[me])
+            else table.insert(targets, guid) end
+        end
+    end
+    if #targets == 0 then return end
+    local body = table.concat({"1", "OPEN", s.id, loot.id, loot.attempt, loot.deadline,
+        loot.tie and loot.tie.kind or "any", loot.itemLink, table.concat(targets, ",")}, "\t")
+    local instance = IsInGroup and LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)
+    comm:SendCommMessage(prefix, body, instance and "INSTANCE_CHAT" or "RAID", nil, "ALERT")
+end
+
+receive = function(body, sender, broadcastChannel)
     if not IsInRaid() or #body > 4096 then return end
-    local version, op, sid, id, attempt, a, b, link = strsplit("\t", body)
+    local version, op, sid, id, attempt, a, b, link, targets = strsplit("\t", body)
     if version ~= "1" then return end
     sender = fullName(sender)
     local guid
     for g, name in pairs(roster) do if name == sender then guid = g; break end end
     if not guid then return end
+    if broadcastChannel then
+        if op ~= "OPEN" or sender ~= leader or not targets
+            or not ("," .. targets .. ","):find("," .. UnitGUID("player") .. ",", 1, true) then return end
+    end
     local s = Raid.session
+    if op == "SYNC" then
+        if lastSync[guid] == GetServerTime() then return end
+        lastSync[guid] = GetServerTime()
+    end
     attempt = tonumber(attempt)
     Raid.manageMessage(op, guid, sender, body, sid, id, attempt, a)
     if op == "SYNC" and Raid.isLead() and s and not Raid.ended then
         for _, loot in pairs(s.lootsById) do
             if loot.status == "rolling" and loot.deadline > GetServerTime() and loot.eligibleByGUID[guid] then
-                announce(s, loot, sender)
+                catchup[guid] = true
                 local vote = loot.votesByGUID[guid]
                 if vote then send(sender, "ACK", s.id, loot.id, loot.attempt, vote.kind) end
             end
@@ -72,7 +98,8 @@ receive = function(body, sender)
     end
 end
 comm:RegisterComm(prefix, function(_, body, channel, sender)
-    if channel == "WHISPER" then receive(body, sender) end
+    if channel == "WHISPER" then receive(body, sender)
+    elseif channel == "RAID" or channel == "INSTANCE_CHAT" then receive(body, sender, true) end
 end)
 
 local function tick()
@@ -84,15 +111,18 @@ local function tick()
         for _, loot in pairs(s.lootsById) do
             local old = published[loot.id]
             if old and (loot.status ~= "rolling" or old.attempt ~= loot.attempt) then
-                for _, name in pairs(old.players) do send(name, "CLOSE", s.id, loot.id, old.attempt) end
+                UI.close(loot.id) -- remote windows expire at the same server deadline
                 published[loot.id] = nil
             end
             if loot.status == "rolling" and not published[loot.id] then
-                published[loot.id] = { attempt = loot.attempt, players = loot.eligibleByGUID }
-                for _, name in pairs(loot.eligibleByGUID) do announce(s, loot, name) end
+                published[loot.id] = { attempt = loot.attempt }
+                broadcast(s, loot)
+            elseif loot.status == "rolling" and next(catchup) then
+                broadcast(s, loot, catchup)
             end
         end
     end
+    catchup = {}
     if Raid.isLead() then Raid.publish() end
     UI.refresh()
 end
@@ -116,9 +146,9 @@ local function refreshRoster()
     Raid.roster, Raid.leader = roster, leader
     if leader ~= previous then
         Raid.resetManagers()
-        attempts, published = {}, {}
+        attempts, published, lastSync = {}, {}, {}
         UI.reset()
-        if leader then send(leader, "SYNC") end
+        if leader and not Raid.isLead() then send(leader, "SYNC") end
     end
     tick()
 end
@@ -127,6 +157,7 @@ function Raid.toggle()
     if not Raid.isLead() then return end
     local db = addon.db
     if Raid.session and not Raid.ended then
+        if next(Raid.bags.pending) then print(addon.L.reviewFirst); return end
         for _, loot in pairs(Raid.session.lootsById) do
             if loot.status == "rolling" or loot.status == "waiting" or loot.status == "proposed" or loot.status == "pending_delivery" then
                 print(addon.L.finishFirst)
@@ -159,10 +190,18 @@ function Raid.retry(index)
     local s = Raid.session
     if not s or Raid.ended or not Raid.isLead() then return end
     local loot = s.lootsById[s.id .. "-" .. index]
-    if loot and (Bags.canRelaunch(loot.itemGUID) or (loot.verified and Bags.find(loot.itemGUID))) and next(guild) then
+    if not loot or loot.status ~= "no_winner" or not next(guild) then return end
+    local item = Bags.find(loot.itemGUID)
+    if not item then return end
+    if loot.verified or loot.authorized or not Bags.tradeable(item) then
+        -- A previous manual check says nothing about the remaining trade time.
+        Raid.bags.pending[loot.itemGUID] = loot.itemLink
+        Raid.bags.manual[loot.itemGUID] = true
+        print(addon.L.reviewFirst)
+    else
         s:relaunch(loot.id, guild)
-        tick()
     end
+    tick()
 end
 
 local function collect()
@@ -195,6 +234,7 @@ events:SetScript("OnEvent", function(_, event, encounter, _, link, quantity, rec
             end
             Raid.session.now, Raid.session.random = GetServerTime, math.random
             Raid.bags, Raid.ended = saved.bags, saved.ended
+            Raid.bags.manual = Raid.bags.manual or {}
         end
         refreshRoster()
         collect()
@@ -208,19 +248,35 @@ events:SetScript("OnEvent", function(_, event, encounter, _, link, quantity, rec
             Bags.signal(Raid.bags, link, quantity)
             collect()
         end
-    elseif event == "BAG_UPDATE_DELAYED" or (Raid.bags and next(Raid.bags.pending)) then
+    elseif event == "BAG_UPDATE_DELAYED" or (Raid.bags and (next(Raid.bags.pending) or next(Raid.bags.arrivals))) then
         collect()
     end
 end)
 
+function Raid.dismiss(guid)
+    if Raid.isLead() and Raid.bags and not Raid.ended and Raid.bags.pending[guid] then
+        Bags.dismiss(Raid.bags, guid)
+    end
+end
+
 function Raid.review(guid)
-    if not Raid.isLead() or not Raid.session or Raid.ended or not next(guild) then return end
+    local s = Raid.session
+    if not Raid.isLead() or not s or Raid.ended or not Raid.bags.pending[guid] then return end
     local item = Bags.find(guid)
-    if not item or not item.link or not Raid.bags.pending[guid] or item.count ~= 1 then return end
-    local loot = Raid.session:addLoot(guid, item.link, guild)
+    if not Bags.equipment(item) or item.locked then return end
+    local previous = s.lootsById[s.lootIdsByItemGUID[guid]]
+    local authorized = previous and (previous.authorized or previous.eligibleByGUID) or guild
+    local eligible = {}
+    for id, name in pairs(guild) do
+        if authorized[id] then eligible[id] = name end
+    end
+    if not next(eligible) then return end
+    local loot
+    if previous then loot = s:relaunch(previous.id, eligible)
+    else loot = s:addLoot(guid, item.link, eligible) end
     if loot then
-        loot.category, loot.verified = Bags.category(item.link), true
-        Raid.bags.pending[guid] = nil
+        loot.category, loot.authorized = Bags.category(item.link), eligible
+        Bags.dismiss(Raid.bags, guid)
         tick()
     end
 end

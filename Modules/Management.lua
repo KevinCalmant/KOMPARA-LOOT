@@ -1,6 +1,6 @@
 local _, addon = ...
 local Raid, Bags = addon.Raid, addon.Bags
-local peers, sent = {}, {}
+local peers, sent, revision = {}, {}, 0
 Raid.remote = {}
 Raid.categories = { "cloth", "leather", "mail", "plate", "trinket", "weapon", "other" }
 
@@ -64,13 +64,25 @@ function Raid.publish()
     for guid in pairs(sent) do snapshots[guid] = snapshots[guid] or {} end
     for guid, rows in pairs(snapshots) do
         local previous = sent[guid] or {}
-        for id in pairs(previous) do
-            if not rows[id] then Raid.send(Raid.roster[guid], "DROP", id) end
+        if Raid.roster[guid] then
+            -- A tombstone also needs acknowledgement when access is revoked.
+            for id in pairs(previous) do if not rows[id] then rows[id] = false end end
+            for id, row in pairs(rows) do
+                local entry = previous[id]
+                if not entry or row ~= entry.row then
+                    revision = revision + 1
+                    entry = { row = row, revision = revision, retry = 0 }
+                    previous[id] = entry
+                end
+                if entry.retry and GetServerTime() >= entry.retry then
+                    entry.retry = GetServerTime() + 10
+                    Raid.send(Raid.roster[guid], row and "VIEW" or "DROP", row or id, entry.revision)
+                end
+            end
+            sent[guid] = previous
+        else
+            sent[guid] = nil
         end
-        for id, row in pairs(rows) do
-            if row ~= previous[id] then Raid.send(Raid.roster[guid], "VIEW", row) end
-        end
-        sent[guid] = rows
     end
 end
 
@@ -92,8 +104,16 @@ end
 
 function Raid.manageMessage(op, guid, sender, body, sid, id, attempt, action)
     if (op == "VIEW" or op == "DROP") and sender == Raid.leader and not Raid.isLead() then
-        updateView(op, body:sub(8))
+        local token = body:match("\t(%d+)$")
+        updateView(op, token and body:sub(8, -#token - 2) or body:sub(8))
+        if token then Raid.send(sender, "SEEN", sid, token) end
         addon.RollUI.refresh()
+    elseif Raid.isLead() and op == "SEEN" then
+        local entry = sent[guid] and sent[guid][sid]
+        if entry and entry.revision == tonumber(id) then
+            entry.retry = nil
+            if not entry.row then sent[guid][sid] = nil end
+        end
     elseif op == "RESET" and sender == Raid.leader then
         Raid.remote = {}
     elseif op == "HELLO" and sender == Raid.leader then
@@ -115,6 +135,10 @@ function Raid.manageMessage(op, guid, sender, body, sid, id, attempt, action)
     end
 end
 
+function Raid.sync()
+    if not Raid.isLead() and Raid.leader then Raid.send(Raid.leader, "SYNC") end
+end
+
 function Raid.action(loot, action)
     if not loot then return end
     Raid.send(Raid.leader, "MANAGE", loot.id:match("^(.*)%-%d+$"), loot.id, loot.attempt, action)
@@ -132,18 +156,20 @@ end
 local trade
 local function pending(loot)
     local s = Raid.session
-    return Raid.isLead() and s and s.lootsById[loot.id] == loot and loot.status == "pending_delivery"
+    return s and s.leadGUID == UnitGUID("player") and loot and s.lootsById[loot.id] == loot and loot.status == "pending_delivery"
 end
 
 function Raid.trade(loot)
+    if trade and (trade.open or GetServerTime() < trade.expires) then return false end
     trade = nil
-    if not pending(loot) or InCombatLockdown() or not Bags.find(loot.itemGUID) then return false end
+    if not Raid.isLead() or not pending(loot) or InCombatLockdown()
+        or not Bags.tradeable(Bags.find(loot.itemGUID)) then return false end
     if not InitiateTrade or not CheckInteractDistance then return false end
     for i = 1, GetNumGroupMembers() do
         local unit = "raid" .. i
         if UnitGUID(unit) == loot.winner.guid and UnitIsConnected(unit) and CheckInteractDistance(unit, 2) then
-            trade = { loot = loot, expires = GetServerTime() + 15 }
-            InitiateTrade(unit)
+            trade = { loot = loot, expires = GetServerTime() + 10 }
+            if InitiateTrade(unit) == false then trade = nil; return false end
             return true
         end
     end
@@ -152,14 +178,20 @@ end
 
 function Raid.tradeEvent(event)
     local request = trade
-    trade = nil
-    if event ~= "TRADE_SHOW" or not request or GetServerTime() >= request.expires then return end
+    if event == "TRADE_CLOSED" then trade = nil; return end
+    if event ~= "TRADE_SHOW" or not request or request.open then return end
+    if GetServerTime() >= request.expires then trade = nil; return end
     local loot = request.loot
+    if not Raid.isLead() or not Raid.roster[loot.winner.guid] or UnitGUID("NPC") ~= loot.winner.guid then
+        trade = nil
+        return
+    end
+    request.open = true
     if not ClickTradeButton or not GetTradePlayerItemLink or not C_Container.PickupContainerItem then return end
-    if not pending(loot) or UnitGUID("NPC") ~= loot.winner.guid or InCombatLockdown()
+    if not pending(loot) or InCombatLockdown()
         or GetCursorInfo() or GetTradePlayerItemLink(1) then return end
     local item = Bags.find(loot.itemGUID)
-    if not item or item.locked or item.count ~= 1 then return end
+    if not Bags.tradeable(item) then return end
     C_Container.PickupContainerItem(item.bag, item.slot)
     if CursorHasItem() then
         ClickTradeButton(1)
@@ -169,7 +201,7 @@ end
 
 -- TRADE_CLOSED also fires on cancellation. Only explicit confirmation writes history.
 function Raid.finish(loot, delivered)
-    if not pending(loot) then return false end
+    if (IsInRaid() and not Raid.isLead()) or not pending(loot) then return false end
     if delivered and loot.winner.guid ~= UnitGUID("player") and Bags.find(loot.itemGUID) then return false end
     return Raid.session:finish(UnitGUID("player"), loot, delivered, addon.db.history)
 end
