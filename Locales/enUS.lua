@@ -23,3 +23,23 @@ L.check = "Review"
 L.allow = "Eligibility verified"
 L.warning = "Check that this item can be traded to all participating guild members."
 L.results = "Results"
+L.sim = {
+    title = "SIMULATION    •    20 players    •    6 items",
+    items = { "Dawn ring", "Dawn ring", "Helm", "Robe", "Trinket", "Cloak" },
+    start = "The raid has voted. Roll on the cloak or let the timer expire.",
+    closed = "Time is up. Everyone passed on the trinket. The rings are separate copies.",
+    tie = "Léa wins the uncontested helm. Max gets the first ring. Two players tie at 88 on the robe.",
+    rerolled = "Only Nora and Milo reroll. Nora wins with 92. The trinket has no winner.",
+    retry = "The trinket is reopened. Iris rolls 67 for Greed.",
+    assigned = "Second batch allocated. Managers still have to confirm the robe and helm.",
+    confirmed = "%s confirms the award for item #%d.",
+    interrupted = "Trade interrupted for ring #1. Delivery is pending. No history entry was created.",
+    cancelled = "Trinket award cancelled. Remaining deliveries are pending.",
+    delivered = "Item #%d handed to %s. One entry for this copy.",
+    step = "Next step", auto = "Autoplay", pause = "Pause", reset = "Restart",
+    log = "Simulated deliveries", exit = "Exit", you = "You", tieLabel = "Tiebreak",
+}
+L.sim.takeover, L.sim.interrupt = "Take over", "Interrupt"
+L.sim.waiting = "Trade interrupted for item #%d. Retry or cancel its award."
+L.sim.skip = "Award cancelled for item #%d. No delivery recorded for this copy."
+L.sim.complete = "Simulation complete. Only confirmed deliveries appear below. No data was saved."

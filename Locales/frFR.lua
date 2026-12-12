@@ -27,3 +27,23 @@ L.check = "Vérifier"
 L.allow = "Éligibilité vérifiée"
 L.warning = "Vérifie que cet objet peut être échangé avec tous les participants de la guilde."
 L.results = "Résultats"
+L.sim = {
+    title = "SIMULATION    •    20 joueurs    •    6 objets",
+    items = { "Anneau d’aurore", "Anneau d’aurore", "Heaume", "Robe", "Bijou", "Cape" },
+    start = "Les joueurs ont voté. Choisis ton jet pour la cape ou laisse le temps expirer.",
+    closed = "Temps écoulé. Tous ont passé sur le bijou. Les anneaux sont deux copies distinctes.",
+    tie = "Léa gagne le heaume sans concurrence. Max reçoit le premier anneau. Égalité sur la robe à 88.",
+    rerolled = "Nora et Milo rejouent seuls. Nora gagne avec 92. Le bijou reste sans gagnant.",
+    retry = "Le bijou est relancé. Iris fait 67 en Cupidité.",
+    assigned = "Le deuxième lot est attribué. Les responsables doivent encore valider la robe et le heaume.",
+    confirmed = "%s confirme l’attribution de l’objet nº %d.",
+    interrupted = "Échange interrompu pour l’anneau nº 1. Il reste à remettre. Aucune entrée dans l’historique.",
+    cancelled = "Distribution du bijou annulée. Les autres objets restent à remettre.",
+    delivered = "Objet nº %d remis à %s. Une seule entrée pour cette copie.",
+    step = "Étape suivante", auto = "Lecture auto", pause = "Pause", reset = "Recommencer",
+    log = "Remises fictives", exit = "Quitter", you = "Toi", tieLabel = "Départage",
+}
+L.sim.takeover, L.sim.interrupt = "Reprendre", "Interrompre"
+L.sim.waiting = "Échange interrompu pour l’objet nº %d. Tu peux réessayer ou annuler la distribution."
+L.sim.skip = "Distribution annulée pour l’objet nº %d. Aucune remise enregistrée pour cette copie."
+L.sim.complete = "Simulation terminée. Seules les remises confirmées figurent ci-dessous. Aucune donnée sauvegardée."
