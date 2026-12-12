@@ -282,6 +282,121 @@ describe("raid collection and voting", function()
         assert.is_nil(s:vote(loot.id, 2, "peer", "need"))
     end)
 
+    it("allows an originally approved player to return after missing one retry", function()
+        local h = setupRaid()
+        h.bound, h.items[2] = true, "one"
+        h.signal(1)
+        h.raid.review("one")
+        local loot = h.raid.session.lootsById[h.opened[1].id]
+        for _, count in ipairs({1, 2}) do
+            h.now = h.now + 30
+            h.env.GetNumGroupMembers = function() return count end
+            h.event(nil, "GROUP_ROSTER_UPDATE")
+            h.raid.retry(1)
+            h.raid.review("one")
+            assert.equals("Bob-Realm", loot.authorized.peer)
+            assert.equals(count == 2, loot.eligibleByGUID.peer ~= nil)
+        end
+    end)
+
+    it("keeps a copy pending until its item data loads", function()
+        local h = setupRaid()
+        local info = h.env.C_Item.GetItemInfo
+        h.env.C_Item.GetItemInfo = function() end
+        h.items[2] = "one"
+        h.signal(1)
+        h.raid.review("one")
+        h.raid.toggle()
+        assert.is_false(h.raid.ended)
+        assert.equals(link, h.raid.bags.pending.one)
+        assert.equals(0, #h.opened)
+        h.env.C_Item.GetItemInfo = info
+        h.event(nil, "GET_ITEM_INFO_RECEIVED")
+        assert.equals(1, #h.opened)
+        assert.is_nil(h.raid.bags.pending.one)
+    end)
+
+    it("does not apply late manual-copy evidence to a different identical copy", function()
+        local h = setupRaid()
+        h.items[2] = "raid"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        h.raid.review("raid")
+        h.signal(1)
+        h.items[3] = "other"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        assert.equals(1, #h.opened)
+        assert.equals(link, h.raid.bags.pending.other)
+        h.now = 131
+        h.items[4] = "later"
+        h.signal(1)
+        assert.equals(2, #h.opened)
+        assert.is_truthy(h.raid.session.lootIdsByItemGUID.later)
+    end)
+
+    it("does not use a delayed group signal after dismissing an identical arrival", function()
+        local h = setupRaid()
+        h.items[2], h.items[3] = "one", "two"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        h.raid.dismiss("one")
+        h.signal(2)
+        h.items[4] = "three"
+        h.event(nil, "BAG_UPDATE_DELAYED")
+        assert.equals(0, #h.opened)
+        assert.is_nil(h.raid.bags.pending.one)
+        assert.equals(link, h.raid.bags.pending.two)
+        assert.equals(link, h.raid.bags.pending.three)
+    end)
+
+    it("ignores stale views after revocation and preserves fresh rows across delayed resets", function()
+        local h = setupRaid()
+        h.raid.isLead = function() return false end
+        local row = table.concat({"VIEW", "lead-1-2", 1, "plate", "proposed",
+            link, "Bob-Realm", "need", 38, 0, "Bob-Realm Need 38"}, "\t")
+        local function receive(message)
+            h.receive("", "1\t" .. message, "WHISPER", "Alice")
+        end
+        receive(row .. "\t1")
+        receive("DROP\tlead-1-2\t2")
+        receive(row .. "\t1")
+        assert.equals(0, #h.raid.remote)
+        receive(row .. "\t4")
+        receive("RESET\t3")
+        assert.equals(1, #h.raid.remote)
+        receive("RESET\t5")
+        receive(row .. "\t4")
+        assert.equals(0, #h.raid.remote)
+    end)
+
+    it("opens a reviewed bound trade with the winner and leaves placement manual", function()
+        local h = setupRaid()
+        h.bound, h.items[2] = true, "one"
+        h.signal(1)
+        h.raid.review("one")
+        local s = h.raid.session
+        local loot = s.lootsById[h.opened[1].id]
+        s:vote(loot.id, 1, "peer", "need")
+        h.now = 130
+        h.tick()
+        h.raid.allocate()
+        local env, unit, notice = h.env
+        local guid = env.UnitGUID
+        env.UnitGUID = function(id) return id == "NPC" and "peer" or guid(id) end
+        env.InCombatLockdown = function() return false end
+        env.UnitIsConnected = function() return true end
+        env.CheckInteractDistance = function() return true end
+        env.InitiateTrade = function(target) unit = target end
+        env.print = function(line) notice = line end
+        env.C_Container.PickupContainerItem = function() error("Unexpected automatic placement") end
+        assert.is_true(h.raid.trade(loot))
+        assert.equals("raid2", unit)
+        h.event(nil, "TRADE_SHOW")
+        assert.matches("Bob%-Realm", notice)
+        assert.matches("slot 2", notice)
+        h.event(nil, "TRADE_CLOSED")
+        assert.equals("pending_delivery", loot.status)
+        assert.equals(0, #h.db.history)
+    end)
+
     it("keeps unmatched transfers for review until explicitly resolved", function()
         local h = setupRaid()
         h.items[2], h.items[3] = "one", "two"

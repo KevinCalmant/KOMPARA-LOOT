@@ -338,7 +338,7 @@ refresh = function()
             local copy = addon.Bags.find(selected)
             local location = copy and L.location:format(copy.bag, copy.slot) or L.missing
             detail:SetText(r.bags.pending[selected] .. "\n" .. selected .. " — " .. location .. "\n\n" .. L.warning)
-            controls.allow:SetShown(not r.ended and copy ~= nil)
+            controls.allow:SetShown(not r.ended and addon.Bags.equipment(copy) == true)
             controls.dismiss:SetShown(not r.ended)
             if armed and armed.guid == selected and armed.untilTime > GetServerTime() then
                 note:SetText(L.ignoreAgain)
@@ -373,6 +373,11 @@ refresh = function()
             controls.cancel:Show()
             if armed and armed.loot == loot and armed.untilTime > GetServerTime() then
                 note:SetText(armed.delivered and L.verify or L.sure)
+            elseif lead and loot.authorized and w.guid ~= UnitGUID("player") then
+                local copy = addon.Bags.find(loot.itemGUID)
+                if copy and not addon.Bags.tradeable(copy) then
+                    note:SetText(L.manualTrade .. " " .. L.location:format(copy.bag, copy.slot))
+                end
             end
         end
     end

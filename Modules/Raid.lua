@@ -275,7 +275,8 @@ function Raid.review(guid)
     if previous then loot = s:relaunch(previous.id, eligible)
     else loot = s:addLoot(guid, item.link, eligible) end
     if loot then
-        loot.category, loot.authorized = Bags.category(item.link), eligible
+        loot.category = Bags.category(item.link)
+        loot.authorized = previous and authorized or eligible
         Bags.dismiss(Raid.bags, guid)
         tick()
     end

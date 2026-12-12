@@ -31,6 +31,8 @@ end
 
 function Bags.signal(bags, link, quantity)
     local key = identity(link)
+    local now = GetServerTime()
+    if bags.holdUntil and (now <= (bags.holdUntil[key] or 0) or now <= (bags.holdUntil.any or 0)) then return end
     if key and quantity and quantity > 0 then
         table.insert(bags.signals, { key = key, count = quantity, time = GetServerTime() })
     end
@@ -46,7 +48,8 @@ function Bags.tradeable(item)
 end
 
 function Bags.equipment(item)
-    if not item or item.count ~= 1 or not identity(item.link) then return false end
+    if not item or item.count ~= 1 then return false end
+    if not identity(item.link) then return nil end
     local equip = select(9, C_Item.GetItemInfo(item.link))
     return equip and equip ~= ""
 end
@@ -56,8 +59,13 @@ function Bags.dismiss(bags, guid)
     -- arrival after one copy was selected or explicitly excluded by hand.
     if bags.manual[guid] then
         local key = identity(bags.pending[guid])
+        if bags.arrivals[guid] then
+            -- A matching encounter event could still arrive after manual review.
+            bags.holdUntil = bags.holdUntil or {}
+            bags.holdUntil[key or "any"] = GetServerTime() + 30
+        end
         for i = #bags.signals, 1, -1 do
-            if bags.signals[i].key == key then table.remove(bags.signals, i) end
+            if not key or bags.signals[i].key == key then table.remove(bags.signals, i) end
         end
     end
     bags.pending[guid], bags.arrivals[guid] = nil, nil
@@ -86,9 +94,11 @@ function Bags.update(bags, accept)
     for guid, time in pairs(bags.arrivals) do
         local item = items[guid]
         local equipment = Bags.equipment(item)
-        if equipment then
+        if equipment ~= false then
             -- Manual review remains available after encounter evidence expires.
-            bags.pending[guid], bags.manual[guid] = item.link, true
+            bags.pending[guid], bags.manual[guid] = item.link or addon.L.loading, true
+        elseif item then
+            bags.pending[guid], bags.manual[guid] = nil, nil
         end
         if now - time > 30 then
             if equipment ~= nil then bags.arrivals[guid] = nil end
