@@ -221,35 +221,149 @@ function UI.reset()
     showNext()
 end
 
-local panel = window(420, 190, 0, -50)
-local title = label(panel, -10)
-local detail = label(panel, -43)
-local index = 1
-local actions = {}
-local function refresh()
-    local raid = addon.Raid
-    local s = raid.session
-    local total = s and s.nextLootId or 0
-    index = math.max(1, math.min(total, index))
-    local loot = s and s.lootsById[s.id .. "-" .. index]
-    local pending = 0
-    if raid.bags then for _ in pairs(raid.bags.pending) do pending = pending + 1 end end
-    title:SetText("KomparaLoot  " .. index .. "/" .. total)
-    detail:SetText(loot and (loot.itemLink .. "\n" .. L[loot.status] ..
-        (loot.winner and (" — " .. loot.winner.name .. " (" .. L[loot.winner.kind] .. " " .. loot.winner.score .. ")") or ""))
-        or L.empty)
-    if pending > 0 then detail:SetText(detail:GetText() .. "\n" .. L.pending .. " " .. pending) end
-    actions.start:SetText(s and not raid.ended and L.stop or L.start)
-    actions.start:SetEnabled(raid.isLead())
-    actions.calculate:SetEnabled(raid.isLead() and s and s:canAllocate() or false)
-    actions.retry:SetEnabled(raid.isLead() and not raid.ended and loot and loot.status == "no_winner" or false)
+local panel = window(540, 364, 0, -85)
+local title, detail, note = label(panel, -48), label(panel, -76), label(panel, -190)
+local page, index, selected, armed, member = "loot", 1
+local controls, tabs = {}, {}
+local refresh
+
+local function navigate(target, n)
+    page, index, armed, member = target, n, nil, nil
+    refresh()
 end
-actions.start = button(panel, L.start, -125, -112, 145, function() addon.Raid.toggle(); refresh() end)
-actions.calculate = button(panel, L.calculate, 25, -112, 145, function() addon.Raid.allocate(); refresh() end)
-actions.retry = button(panel, L.retry, 150, -112, 95, function() addon.Raid.retry(index); refresh() end)
-button(panel, "<", -55, -150, 40, function() index = index - 1; refresh() end)
-button(panel, ">", 55, -150, 40, function() index = index + 1; refresh() end)
-button(panel, "X", 185, -4, 25, function() panel:Hide() end)
+
+local function control(key, x, y, width, fn)
+    controls[key] = button(panel, L[key], x, y, width, function()
+        fn(addon.Raid, selected)
+        refresh()
+    end)
+end
+
+local function finish(raid, loot, delivered)
+    if armed and armed.loot == loot and armed.delivered == delivered and armed.untilTime > GetServerTime() then
+        if not raid.finish(loot, delivered) then print(L.unavailable) end
+        armed = nil
+    else
+        armed = { loot = loot, delivered = delivered, untilTime = GetServerTime() + 8 }
+    end
+end
+
+control("start", -172, -226, 172, function(r) r.toggle() end)
+control("calculate", 4, -226, 166, function(r, loot)
+    if r.isLead() then r.allocate() else r.action(loot, "allocate") end
+end)
+control("retry", 176, -226, 158, function(r, loot) r.action(loot, "retry") end)
+control("confirm", 0, -262, 170, function(r, loot) r.action(loot, "confirm") end)
+control("trade", -149, -262, 220, function(r, loot)
+    if not r.trade(loot) then print(L.unavailable) end
+end)
+control("done", 40, -262, 148, function(r, loot) finish(r, loot, true) end)
+control("cancel", 190, -262, 138, function(r, loot) finish(r, loot, false) end)
+control("assign", 0, -262, 150, function(r, category) r.delegate(category, member) end)
+control("allow", 0, -262, 200, function(r, guid) r.review(guid) end)
+local choose = button(panel, "", 0, -140, 280, function()
+    local names = addon.Raid.members()
+    local nextIndex = 1
+    for i, name in ipairs(names) do if name == member then nextIndex = i + 1 end end
+    member = names[nextIndex]
+    refresh()
+end)
+
+for i, key in ipairs({ "loot", "log", "admin", "check" }) do
+    tabs[key] = button(panel, L[key], -202 + (i-1)*122, -10, 118, function()
+        navigate(key, 1)
+    end)
+end
+
+local resultPage = 1
+local function showResults(text)
+    local lines, line = {}, ""
+    for entry in text:gmatch("[^,]+") do
+        if #line + #entry > 65 then table.insert(lines, line); line = "" end
+        line = line .. entry .. "  "
+    end
+    table.insert(lines, line)
+    local pages = math.ceil(#lines / 4)
+    if resultPage > pages then resultPage = 1 end
+    local first = (resultPage - 1) * 4 + 1
+    return table.concat(lines, "\n", first, math.min(first + 3, #lines)), pages
+end
+local more = button(panel, "", 170, -315, 145, function()
+    resultPage = resultPage + 1
+    refresh()
+end)
+
+refresh = function()
+    local r = addon.Raid
+    local lead = r.isLead()
+    local s = lead and r.session
+    if not lead and page ~= "log" then page = "loot" end
+    local pending = {}
+    if lead and r.bags then
+        for guid in pairs(r.bags.pending) do table.insert(pending, guid) end
+        table.sort(pending)
+    end
+    for key, tab in pairs(tabs) do tab:SetShown(lead or key == "loot" or key == "log"); tab:SetEnabled(page ~= key) end
+    tabs.check:SetText(L.check .. " (" .. #pending .. ")")
+    for _, b in pairs(controls) do b:Hide() end
+    choose:Hide()
+    more:Hide()
+    note:SetText("")
+    detail:SetText(L.empty)
+    local history = addon.db.history or {}
+    local total = page == "admin" and #r.categories or page == "log" and #history
+        or page == "check" and #pending or lead and (s and s.nextLootId or 0) or #r.remote
+    index = math.max(1, math.min(total, index))
+    title:SetText("KomparaLoot  •  " .. L[page] .. "  " .. math.min(index, total) .. "/" .. total)
+    if page == "admin" then
+        selected = r.categories[index]
+        local manager = s and s.delegates[selected]
+        detail:SetText(L[selected] .. "\n\n" .. L.manager .. " — " .. (r.roster[manager] or L.leader))
+        choose:SetText((member or L.leader) .. "  >")
+        choose:Show()
+        controls.assign:SetShown(s and not r.ended or false)
+    elseif page == "check" then
+        selected = pending[index]
+        if selected then
+            detail:SetText(r.bags.pending[selected] .. "\n" .. selected .. "\n\n" .. L.warning)
+            controls.allow:SetShown(not r.ended)
+        end
+    elseif page == "log" then
+        local h = history[total - index + 1]
+        if h then
+            detail:SetText(date("%Y-%m-%d %H:%M", h.time) .. "\n\n" .. h.itemLink .. "\n" ..
+                h.name .. " — " .. L[h.kind] .. " " .. h.score)
+        end
+    else
+        selected = s and s.lootsById[s.id .. "-" .. index] or (not lead and r.remote[index])
+        local loot = selected
+        controls.start:SetShown(lead)
+        controls.start:SetText(s and not r.ended and L.stop or L.start)
+        controls.calculate:SetShown((s and not r.ended and s:canAllocate()) or (loot and loot.ready) or false)
+        if not loot then return end
+        local w = loot.winner
+        local results, pages = showResults(loot.results or r.results(loot))
+        more:SetShown(pages > 1)
+        more:SetText(L.results .. " " .. resultPage .. "/" .. pages .. " >")
+        detail:SetText(loot.itemLink .. " — " .. L[loot.category] .. "\n" .. L[loot.status] ..
+            (w and (" — " .. w.name .. " (" .. L[w.kind] .. " " .. w.score .. ")") or "") .. "\n\n" .. results)
+        controls.retry:SetShown(loot.status == "no_winner" and (not lead or not r.ended))
+        controls.confirm:SetShown(loot.status == "proposed")
+        if lead and loot.status == "pending_delivery" then
+            controls.trade:SetText(L.trade .. w.name)
+            controls.trade:SetShown(w.guid ~= UnitGUID("player"))
+            controls.done:Show()
+            controls.cancel:Show()
+            if armed and armed.loot == loot and armed.untilTime > GetServerTime() then
+                note:SetText(armed.delivered and L.verify or L.sure)
+            end
+        end
+    end
+end
+button(panel, "<", -55, -315, 52, function() resultPage = 1; navigate(page, index - 1) end)
+button(panel, ">", 55, -315, 52, function() resultPage = 1; navigate(page, index + 1) end)
+button(panel, "X", 242, -10, 26, function() panel:Hide() end)
+panel:SetScript("OnHide", function() armed = nil end)
 function UI.refresh() if panel:IsShown() then refresh() end end
 SLASH_KOMPARALOOT1 = "/komparaloot"
 SlashCmdList.KOMPARALOOT = function() panel:SetShown(not panel:IsShown()); UI.refresh() end

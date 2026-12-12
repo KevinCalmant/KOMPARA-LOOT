@@ -28,6 +28,8 @@ local function send(target, ...)
     end
 end
 
+Raid.send = send
+
 local function announce(s, loot, name)
     send(name, "OPEN", s.id, loot.id, loot.attempt, loot.deadline, loot.tie and loot.tie.kind or "any", loot.itemLink)
 end
@@ -42,6 +44,7 @@ receive = function(body, sender)
     if not guid then return end
     local s = Raid.session
     attempt = tonumber(attempt)
+    Raid.manageMessage(op, guid, sender, body, sid, id, attempt, a)
     if op == "SYNC" and Raid.isLead() and s and not Raid.ended then
         for _, loot in pairs(s.lootsById) do
             if loot.status == "rolling" and loot.deadline > GetServerTime() and loot.eligibleByGUID[guid] then
@@ -90,6 +93,7 @@ local function tick()
             end
         end
     end
+    if Raid.isLead() then Raid.publish() end
     UI.refresh()
 end
 
@@ -109,7 +113,9 @@ local function refreshRoster()
             end
         end
     end
+    Raid.roster, Raid.leader = roster, leader
     if leader ~= previous then
+        Raid.resetManagers()
         attempts, published = {}, {}
         UI.reset()
         if leader then send(leader, "SYNC") end
@@ -122,7 +128,7 @@ function Raid.toggle()
     local db = addon.db
     if Raid.session and not Raid.ended then
         for _, loot in pairs(Raid.session.lootsById) do
-            if loot.status == "rolling" or loot.status == "waiting" then
+            if loot.status == "rolling" or loot.status == "waiting" or loot.status == "proposed" or loot.status == "pending_delivery" then
                 print(addon.L.finishFirst)
                 return
             end
@@ -153,7 +159,7 @@ function Raid.retry(index)
     local s = Raid.session
     if not s or Raid.ended or not Raid.isLead() then return end
     local loot = s.lootsById[s.id .. "-" .. index]
-    if loot and Bags.canRelaunch(loot.itemGUID) and next(guild) then
+    if loot and (Bags.canRelaunch(loot.itemGUID) or (loot.verified and Bags.find(loot.itemGUID))) and next(guild) then
         s:relaunch(loot.id, guild)
         tick()
     end
@@ -163,7 +169,9 @@ local function collect()
     if Raid.isLead() and Raid.session and not Raid.ended then
         Bags.update(Raid.bags, function(guid, link)
             if not next(guild) then return false end
-            return Raid.session:addLoot(guid, link, guild) ~= nil
+            local loot = Raid.session:addLoot(guid, link, guild)
+            if loot then loot.category = Bags.category(link) end
+            return loot ~= nil
         end)
         tick()
     end
@@ -171,13 +179,20 @@ end
 
 local events = CreateFrame("Frame")
 for _, event in ipairs({ "PLAYER_LOGIN", "GROUP_ROSTER_UPDATE", "BAG_UPDATE_DELAYED",
-    "ENCOUNTER_LOOT_RECEIVED", "GET_ITEM_INFO_RECEIVED" }) do events:RegisterEvent(event) end
+    "TRADE_SHOW", "TRADE_CLOSED", "ENCOUNTER_LOOT_RECEIVED", "GET_ITEM_INFO_RECEIVED" }) do events:RegisterEvent(event) end
 events:SetScript("OnEvent", function(_, event, encounter, _, link, quantity, recipient)
-    if event == "PLAYER_LOGIN" then
+    if event == "TRADE_SHOW" or event == "TRADE_CLOSED" then
+        Raid.tradeEvent(event)
+    elseif event == "PLAYER_LOGIN" then
+        addon.db.history = addon.db.history or {}
         addon.db.raidSessions = addon.db.raidSessions or {}
         local saved = addon.db.raidSessions[UnitGUID("player")]
         if saved then
             Raid.session = setmetatable(saved.session, addon.State)
+            Raid.session.delegates = Raid.session.delegates or {}
+            for _, loot in pairs(Raid.session.lootsById) do
+                loot.category = loot.category or Bags.category(loot.itemLink)
+            end
             Raid.session.now, Raid.session.random = GetServerTime, math.random
             Raid.bags, Raid.ended = saved.bags, saved.ended
         end
@@ -197,3 +212,15 @@ events:SetScript("OnEvent", function(_, event, encounter, _, link, quantity, rec
         collect()
     end
 end)
+
+function Raid.review(guid)
+    if not Raid.isLead() or not Raid.session or Raid.ended or not next(guild) then return end
+    local item = Bags.find(guid)
+    if not item or not item.link or not Raid.bags.pending[guid] or item.count ~= 1 then return end
+    local loot = Raid.session:addLoot(guid, item.link, guild)
+    if loot then
+        loot.category, loot.verified = Bags.category(item.link), true
+        Raid.bags.pending[guid] = nil
+        tick()
+    end
+end

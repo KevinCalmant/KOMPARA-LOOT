@@ -11,7 +11,7 @@ local function scan()
                 local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
                 local guid = C_Item.GetItemGUID(loc)
                 if guid then
-                    items[guid] = { link = info.hyperlink, count = info.stackCount, loc = loc }
+                    items[guid] = { link = info.hyperlink, count = info.stackCount, loc = loc, bag = bag, slot = slot, locked = info.isLocked }
                 end
             end
         end
@@ -99,4 +99,18 @@ function Bags.update(bags, accept)
             bags.pending[guid] = nil
         end
     end
+end
+
+function Bags.category(link)
+    local _, _, _, _, _, _, _, _, equip, _, _, class, sub = C_Item.GetItemInfo(link)
+    if equip == "INVTYPE_TRINKET" then return "trinket" end
+    if class == 2 then return "weapon" end
+    if class == 4 and equip ~= "INVTYPE_CLOAK" then
+        return ({ "cloth", "leather", "mail", "plate" })[sub] or "other"
+    end
+    return "other"
+end
+
+function Bags.find(guid)
+    return scan()[guid]
 end

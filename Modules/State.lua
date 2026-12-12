@@ -12,6 +12,7 @@ function State.new(sessionId, leadGUID, now, random)
         leadGUID = leadGUID,
         now = now,
         random = random or math.random,
+        delegates = {},
         batches = {},
         lootsById = {},
         lootIdsByItemGUID = {},
@@ -116,16 +117,16 @@ local function candidates(loot)
     return result
 end
 
-local function award(loot, winner)
+local function award(session, loot, winner)
     loot.winner = winner
     loot.tie = nil
-    loot.status = "pending_delivery"
+    loot.status = session.delegates[loot.category] and "proposed" or "pending_delivery"
 end
 
 local function allocationCounts(session)
     local counts = {}
     for _, loot in pairs(session.lootsById) do
-        if loot.status == "pending_delivery" or loot.status == "delivered" then
+        if loot.status == "proposed" or loot.status == "pending_delivery" or loot.status == "delivered" then
             local guid = loot.winner.guid
             counts[guid] = (counts[guid] or 0) + 1
         end
@@ -173,7 +174,7 @@ local function advanceAllocation(session, batch, now)
         end
 
         local winner = best[1]
-        award(loot, winner)
+        award(session, loot, winner)
         counts[winner.guid] = (counts[winner.guid] or 0) + 1
         batch.cursor = batch.cursor + 1
     end
@@ -200,7 +201,7 @@ function State:closeRoll(lootId, attempt)
         return true
     end
     if #best == 1 then
-        award(loot, best[1])
+        award(self, loot, best[1])
     else
         loot.tie = nil
         loot.status = "no_winner"
@@ -257,7 +258,7 @@ function State:allocate()
         if loot.status == "waiting" then
             local entries = candidates(loot)
             if #entries == 1 then
-                award(loot, entries[1])
+                award(self, loot, entries[1])
             else
                 table.insert(batch.disputedLootIds, lootId)
             end
@@ -265,4 +266,30 @@ function State:allocate()
     end
     advanceAllocation(self, batch, self.now())
     return batch
+end
+
+
+function State:canManage(actor, loot)
+    return loot and actor and (actor == self.leadGUID or self.delegates[loot.category] == actor)
+end
+
+function State:confirm(actor, loot)
+    if not self:canManage(actor, loot) or loot.status ~= "proposed" then return false end
+    loot.status = "pending_delivery"
+    return true
+end
+
+function State:finish(actor, loot, delivered, history)
+    if actor ~= self.leadGUID or not loot or loot.status ~= "pending_delivery" then return false end
+    if delivered then
+        local w = loot.winner
+        table.insert(history, {
+            time = self.now(), id = loot.id, itemGUID = loot.itemGUID, itemLink = loot.itemLink,
+            name = w.name, guid = w.guid, kind = w.kind, score = w.score,
+        })
+        loot.status = "delivered"
+    else
+        loot.status = "cancelled"
+    end
+    return true
 end

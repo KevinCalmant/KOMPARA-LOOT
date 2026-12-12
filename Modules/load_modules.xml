@@ -3,6 +3,7 @@
     <Script file="RaidLoot.lua"/>
     <Script file="RollUI.lua"/>
     <Script file="Raid.lua"/>
+    <Script file="Management.lua"/>
     <!-- Development only: remove this entry and DevRoll.lua before release. -->
     <Script file="DevRoll.lua"/>
 </Ui>
